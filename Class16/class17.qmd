@@ -1,0 +1,271 @@
+---
+title: "Class 17: Analyzing sequencing data in the cloud"
+author: "Hyuntae An"
+format: pdf
+---
+
+**GitHub class repository:** <https://github.com/h5an-web/bimm143>
+
+## Overview
+
+I used an AWS EC2 instance (Ubuntu, `m5.2xlarge`) to download raw sequencing data from the NCBI Sequence Read Archive (SRA) with SRA-toolkit, then quantified transcript abundance with **kallisto**. The results (`*_quant` folders) were copied back to my laptop with `scp` and analyzed in R.
+
+## Setup on AWS
+
+```bash
+# SRA-toolkit
+curl -O https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/current/sratoolkit.current-ubuntu64.tar.gz
+tar -zxvf sratoolkit.current-ubuntu64.tar.gz
+export PATH=$PATH:/home/ubuntu/sratoolkit.3.4.1-ubuntu64/bin
+prefetch --version
+```
+
+## Mini example: ovarian cancer ChIP-seq (SRR600956)
+
+```bash
+prefetch SRR600956
+fasterq-dump SRR600956
+head SRR600956.fastq
+grep -c "@SRR600956" SRR600956.fastq
+```
+
+**Q1. What command shows the top few lines of the FASTQ file?**
+
+`head SRR600956.fastq` (or `head -4` for exactly one record).
+
+**Q2. What length are the reads?**
+
+**38 bp.** Each header line ends in `length=38`, for example `@SRR600956.1 HWI-EAS486_0002:3:1:1382:1342 length=38`.
+
+**Q3. Can `grep` count the total reads in the file?**
+
+Yes. `grep -c "@SRR600956" SRR600956.fastq` returns **25,849,655**. Each FASTQ record starts with an `@SRR600956...` header line, so counting those lines counts the reads.
+
+This is safer than `grep -c "@"`, because `@` can also appear as a character in the quality-score lines.
+
+**Q4. Does the grep count match the name of the last read?**
+
+Yes. `tail -4 SRR600956.fastq` shows the last read is `@SRR600956.25849655`, which matches the grep count of 25,849,655. This is a single-end run, so each spot has exactly one read and the numbering runs from 1 to the total.
+
+## RNA-seq dataset: CRISPR-Cas9 vs control (GSE72001)
+
+Four paired-end runs: SRR2156848 and SRR2156849 (control), SRR2156850 and SRR2156851 (treatment).
+
+```bash
+prefetch SRR2156848
+fasterq-dump SRR2156848
+head SRR2156848_1.fastq
+grep -c "@SRR2156848" SRR2156848_1.fastq
+tail SRR2156848_1.fastq
+tail SRR2156848_2.fastq
+prefetch SRR2156849 SRR2156850 SRR2156851
+fasterq-dump SRR2156849 SRR2156850 SRR2156851
+grep -c "@SRR" *.fastq
+```
+
+**Q1. How can you check that the `.fastq` files look like FASTQ files?**
+
+Use `head SRR2156848_1.fastq`. The output repeats in 4-line records:
+
+1. a header starting with `@` (`@SRR2156848.1 1 length=75`)
+2. the DNA sequence
+3. a `+` line
+4. a quality-score string the same length as the sequence
+
+That is the FASTQ format. The reads here are 75 bp.
+
+**Q2. How can you count the sequences in each file?**
+
+With `grep -c "@SRR" *.fastq`. `SRR2156848_1.fastq` has **2,959,900** sequences, as expected.
+
+| File | Reads |
+|------|------:|
+| SRR2156848_1.fastq | 2,959,900 |
+| SRR2156848_2.fastq | 2,959,900 |
+| SRR2156849_1.fastq | 2,985,576 |
+| SRR2156849_2.fastq | 2,985,576 |
+| SRR2156850_1.fastq | 2,669,778 |
+| SRR2156850_2.fastq | 2,669,778 |
+| SRR2156851_1.fastq | 2,369,745 |
+| SRR2156851_2.fastq | 2,369,745 |
+
+**Q3. Do the `tail` outputs and the mate-pair file's counts match? Why?**
+
+Yes. The last record in both `SRR2156848_1.fastq` and `SRR2156848_2.fastq` is `@SRR2156848.2959900`, and both files contain 2,959,900 reads.
+
+These are paired-end data. Each sequenced fragment ("spot") produces one forward read (in `_1`) and one reverse read (in `_2`), so the two files must stay in step, read for read.
+
+**Q4. Do all four datasets have matching counts within each pair?**
+
+Yes. Every `_1`/`_2` pair has identical counts (see the table above). The total read depth differs between samples, from about 2.4M to 3.0M fragments.
+
+## kallisto: index and quantification
+
+```bash
+wget https://github.com/pachterlab/kallisto/releases/download/v0.44.0/kallisto_linux-v0.44.0.tar.gz
+tar -zxvf kallisto_linux-v0.44.0.tar.gz
+export PATH=$PATH:/home/ubuntu/kallisto_linux-v0.44.0
+kallisto cite
+wget https://ftp.ensembl.org/pub/release-67/fasta/homo_sapiens/cdna/Homo_sapiens.GRCh37.67.cdna.all.fa.gz
+gunzip Homo_sapiens.GRCh37.67.cdna.all.fa.gz
+kallisto index -i hg19.ensembl Homo_sapiens.GRCh37.67.cdna.all.fa
+```
+
+**Q. Can you run kallisto to print its citation information?**
+
+Yes. `kallisto cite` prints: Bray, N. L., Pimentel, H., Melsted, P. & Pachter, L. *Near-optimal probabilistic RNA-seq quantification.* Nature Biotechnology 34, 525–527 (2016), doi:10.1038/nbt.3519.
+
+The index contained 176,981 transcripts (targets) and about 100.8 million k-mers (k = 31).
+
+**Q. Complete the quant commands for SRR2156849 and SRR2156850.**
+
+```bash
+kallisto quant -i hg19.ensembl -o SRR2156848_quant SRR2156848_1.fastq SRR2156848_2.fastq
+kallisto quant -i hg19.ensembl -o SRR2156849_quant SRR2156849_1.fastq SRR2156849_2.fastq
+kallisto quant -i hg19.ensembl -o SRR2156850_quant SRR2156850_1.fastq SRR2156850_2.fastq
+kallisto quant -i hg19.ensembl -o SRR2156851_quant SRR2156851_1.fastq SRR2156851_2.fastq
+```
+
+Scripted version (`run_kallisto.sh`):
+
+```bash
+#!/bin/bash
+for id in SRR2156849 SRR2156850 SRR2156851; do
+  echo "Processing sample: $id"
+  kallisto quant -i hg19.ensembl -o ${id}_quant ${id}_1.fastq ${id}_2.fastq
+done
+echo "All samples complete!"
+```
+
+Each `*_quant` folder contains `abundance.h5`, `abundance.tsv` and `run_info.json`. About 87–89% of fragments pseudoaligned in each sample (for example, 2,372,309 of 2,669,778 for SRR2156850).
+
+**Q. What is the structure of the `abundance.tsv` files, and what do you notice?**
+
+Each is a tab-separated table with one row per transcript (176,981 rows) and five columns:
+
+- `target_id`: the Ensembl transcript ID
+- `length`: the transcript length
+- `eff_length`: the effective length, after correcting for fragment length
+- `est_counts`: the estimated number of reads
+- `tpm`: transcripts per million
+
+Most rows have `est_counts` and `tpm` of **0**. Only about half of all annotated transcripts (94,561 of 176,981) have any reads in any sample, because most transcripts are not expressed, or are expressed at very low levels, in a given cell type.
+
+## Transfer results to my laptop
+
+```bash
+KEY=~/Downloads/bioinf_hyuntae.pem
+SERVER=ubuntu@ec2-184-36-131-23.us-west-2.compute.amazonaws.com
+scp -r -i $KEY "$SERVER:~/*_quant" .
+```
+
+## Downstream analysis in R
+
+```{r}
+#| message: false
+# BiocManager::install("tximport")
+# BiocManager::install("rhdf5")
+library(tximport)
+
+folders <- dir(pattern="SRR21568*")
+samples <- sub("_quant", "", folders)
+files <- file.path(folders, "abundance.h5")
+names(files) <- samples
+
+txi.kallisto <- tximport(files, type="kallisto", txOut=TRUE)
+head(txi.kallisto$counts)
+```
+
+Total estimated counts per sample:
+
+```{r}
+colSums(txi.kallisto$counts)
+```
+
+Transcripts detected in at least one sample:
+
+```{r}
+sum(rowSums(txi.kallisto$counts) > 0)
+```
+
+Remove transcripts with no reads, or with no variation across samples:
+
+```{r}
+to.keep <- rowSums(txi.kallisto$counts) > 0
+kset.nonzero <- txi.kallisto$counts[to.keep,]
+
+keep2 <- apply(kset.nonzero, 1, sd) > 0
+x <- kset.nonzero[keep2,]
+nrow(x)
+```
+
+### PCA
+
+```{r}
+pca <- prcomp(t(x), scale=TRUE)
+summary(pca)
+```
+
+```{r}
+#| message: false
+library(ggplot2)
+library(ggrepel)
+
+mycols <- c("blue","blue","red","red")
+```
+
+**Q1. PC1 vs PC2, PC1 vs PC3, and PC2 vs PC3 plots.**
+
+```{r}
+ggplot(pca$x) +
+  aes(PC1, PC2, label=rownames(pca$x)) +
+  geom_point(col=mycols) +
+  geom_text_repel(col=mycols) +
+  theme_bw()
+```
+
+```{r}
+ggplot(pca$x) +
+  aes(PC1, PC3, label=rownames(pca$x)) +
+  geom_point(col=mycols) +
+  geom_text_repel(col=mycols) +
+  theme_bw()
+```
+
+```{r}
+ggplot(pca$x) +
+  aes(PC2, PC3, label=rownames(pca$x)) +
+  geom_point(col=mycols) +
+  geom_text_repel(col=mycols) +
+  theme_bw()
+```
+
+**Q2. Interpret the PCA: what separates the samples along PC1, PC2 and PC3?**
+
+- **PC1 (35.7% of variance)** separates the two **control** samples (SRR2156848 and SRR2156849, blue, negative PC1) from the two **CRISPR-treated** samples (SRR2156850 and SRR2156851, red, positive PC1). This is the treatment effect.
+- **PC2 (33.3%)** separates the two **control replicates** from each other (SRR2156848 at about +200, SRR2156849 at about −230). The treated samples sit near 0 on this axis.
+- **PC3 (31.0%)** separates the two **treated replicates** from each other (SRR2156850 at about −210, SRR2156851 at about +210). The controls sit near 0.
+
+With only four samples there are just three informative PCs, and they explain nearly equal amounts of variance (36%, 33%, 31%). So the control-vs-treatment difference (PC1) is only slightly larger than the difference between replicates within each group (PC2 and PC3). The treatment does change expression, but biological replicate variability is substantial. With so few replicates, results should be interpreted with caution.
+
+### Optional: differential expression with DESeq2
+
+```{r}
+#| message: false
+library(DESeq2)
+
+sampleTable <- data.frame(condition=factor(rep(c("control","treatment"), each=2)))
+rownames(sampleTable) <- colnames(txi.kallisto$counts)
+
+dds <- DESeqDataSetFromTximport(txi.kallisto, sampleTable, ~condition)
+dds <- DESeq(dds)
+res <- results(dds)
+head(res)
+summary(res)
+```
+
+At an adjusted p-value below 0.1, DESeq2 finds about 700 transcripts changed between treatment and control (348 up, 355 down). About 500 of these are significant at padj < 0.05.
+
+## Notes
+
+- I stopped the AWS instance after copying the results back, to avoid charges.

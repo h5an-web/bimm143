@@ -1,0 +1,296 @@
+---
+title: "Class19: Pertussis and the CMI-PB project"
+author: "Hyuntae An (TSN:200231511)"
+format: typst
+editor: visual
+---
+
+## 1. Investigating pertussis cases by year
+
+### Q1. Plot reported cases and mark the 1946 vaccine introduction
+
+The course CSV stores case counts with commas, so they are converted to numbers before plotting.
+
+```{r load-cdc}
+library(ggplot2)
+cdc <- read.csv(
+  "https://bioboot.github.io/bimm143_F26/class-material/pertussis.csv",
+  fileEncoding = "UTF-8-BOM"
+)
+cdc$Cases <- as.numeric(gsub(",", "", cdc$Cases))
+```
+
+```{r q1, fig.height=3}
+ggplot(cdc) +
+  aes(Year, Cases) +
+  geom_line() +
+  labs(x = "Year", y = "Reported U.S. pertussis cases") +
+  geom_vline(xintercept = 1946)
+```
+
+Reported cases fell sharply after 1946. Several pre-vaccine years exceeded 200,000 cases, while annual counts fell below 2,000 in the 1970s.
+
+## 2. A tale of two vaccines (wP & aP)
+
+### Q2. Mark the 1992 and 2005 milestones and describe the trend
+
+```{r q2, fig.height=3}
+ggplot(cdc) +
+  aes(Year, Cases) +
+  geom_line() +
+  labs(x = "Year", y = "Reported U.S. pertussis cases") +
+  geom_vline(xintercept = 1946) +
+  geom_vline(xintercept=1992) +
+  geom_vline(xintercept=2005)
+```
+
+Counts were low around 1992 compared with the pre-vaccine era. The following decades saw recurring outbreaks. The 2005 booster rollout was followed by fluctuating case counts, including a large 2012 peak.
+
+### Q3. Explain the trend after acellular vaccination began
+
+Reported pertussis increased over the following decades, reaching 48,277 cases in 2012. Faster waning of protection after aP priming could help explain the resurgence. Changes in testing, vaccine uptake, and bacterial evolution are other hypotheses raised by the worksheet. The case series alone cannot distinguish among them.
+
+## 3. Exploring CMI-PB data
+
+```{r subject, message=FALSE}
+# Allows us to read, write and process JSON data
+library(jsonlite)
+
+subject <- read_json("https://www.cmi-pb.org/api/subject", simplifyVector = TRUE)
+
+head(subject, 3)
+```
+
+### Q4. Count participants by infancy vaccine
+
+```{r q4}
+table(subject$infancy_vac)
+```
+
+### Q5. Count participants by biological sex
+
+```{r q5}
+table(subject$biological_sex)
+```
+
+### Q6. Cross-tabulate race and biological sex
+
+```{r q6}
+table(subject$race, subject$biological_sex)
+```
+
+### Q7. Compare current ages by infancy vaccine
+
+```{r q7, message=FALSE}
+library(lubridate)
+
+today()
+
+today() - ymd("2000-01-01")
+
+time_length( today() - ymd("2000-01-01"),  "years")
+
+# Use todays date to calculate age in days
+subject$age <- today() - ymd(subject$year_of_birth)
+
+library(dplyr)
+
+ap <- subject |> filter(infancy_vac == "aP")
+
+round( summary( time_length( ap$age, "years" ) ) )
+
+# wP
+wp <- subject |> filter(infancy_vac == "wP")
+round( summary( time_length( wp$age, "years" ) ) )
+```
+
+The rounded mean ages in the output are 38 years for wP and 29 years for aP as of December 2, 2026. The difference is statistically significant (Q9).
+
+### Q8. Calculate age at the booster for each person
+
+```{r q8}
+int <- ymd(subject$date_of_boost) - ymd(subject$year_of_birth)
+age_at_boost <- time_length(int, "year")
+head(age_at_boost)
+```
+
+The vector contains one age per row of `subject`, in the same order. The worksheet displays the first six. Ages are approximate because the calculation uses the recorded year of birth.
+
+### Q9. Plot the age distributions and test for a difference
+
+```{r q9, fig.height=3.4, message=FALSE}
+ggplot(subject) +
+  aes(time_length(age, "year"),
+      fill=as.factor(infancy_vac)) +
+  geom_histogram(show.legend=FALSE) +
+  facet_wrap(vars(infancy_vac), nrow=2) +
+  xlab("Age in years")
+
+# Or use wilcox.test() 
+x <- t.test(time_length( wp$age, "years" ),
+       time_length( ap$age, "years" ))
+
+x$p.value
+```
+
+The wP group is older on average. The Welch two-sample t-test gives a p-value of approximately 2.37 × 10⁻²³. This age imbalance matters when comparing the groups' booster responses.
+
+### Q10. Join specimens to subject metadata
+
+The antibody endpoint that served the worksheet's column names was `/api/v2/ab_titer`. The unversioned antibody URL returned HTTP 404.
+
+```{r q10, message=FALSE}
+# Complete the API URLs...
+specimen <- read_json("https://www.cmi-pb.org/api/specimen", simplifyVector = TRUE) 
+titer <- read_json("https://www.cmi-pb.org/api/v2/ab_titer", simplifyVector = TRUE)
+
+meta <- left_join(specimen, subject)
+dim(meta)
+head(meta)
+```
+
+The left join uses `subject_id` and keeps all specimen rows.
+
+### Q11. Join antibody measurements to specimen metadata
+
+```{r q11, message=FALSE}
+abdata <- left_join(titer, meta)
+dim(abdata)
+```
+
+The left join uses `specimen_id` and keeps the antibody measurement rows. This API response produced 32,675 rows and 21 columns. The worksheet shows 52,576 rows and 21 columns.
+
+### Q12. Count antibody entries by isotype
+
+```{r q12}
+table(abdata$isotype)
+```
+
+A specimen can contribute several antibody entries, so these are row counts.
+
+## 4. Examine IgG antibody titers
+
+```{r igg}
+igg <- abdata |> filter(isotype == "IgG")
+head(igg)
+```
+
+### Q13. Summarize IgG titers by antigen
+
+```{r q13, fig.height=3}
+ggplot(igg) +
+  aes(MFI_normalised, antigen) +
+  geom_boxplot()
+```
+
+### Q14. Identify antigens whose IgG titers change over time
+
+```{r q14, fig.height=3.7, warning=FALSE}
+ggplot(igg) +
+  aes(MFI_normalised, antigen) +
+  geom_boxplot() + 
+    xlim(0,75) +
+  facet_wrap(vars(visit), nrow=2)
+```
+
+The worksheet also shows two versions that compare infancy vaccine groups.
+
+```{r q14-color, fig.width=11, fig.height=4, warning=FALSE}
+ggplot(igg) +
+  aes(MFI_normalised, antigen, col=infancy_vac ) +
+  geom_boxplot(show.legend = FALSE) + 
+  facet_wrap(vars(visit), nrow=2) +
+  xlim(0,75) +
+  theme_bw()
+```
+
+```{r q14-group-facets, fig.width=16, fig.height=5, warning=FALSE}
+igg |>
+ggplot() +
+  aes(MFI_normalised, antigen, col=infancy_vac ) +
+  geom_boxplot(show.legend = FALSE) + 
+  xlim(0,75) +
+  facet_wrap(vars(infancy_vac, visit), nrow=2)
+```
+
+PT and FHA show visible increases around the middle visits. Both are pertussis antigens included in acellular vaccine formulations, so increases after Tdap are consistent with a booster response. OVA is a control antigen with no corresponding vaccine exposure. The worksheet's `xlim(0,75)` excludes values outside that interval before the boxplots are calculated.
+
+### Q15. Compare FIM2/3 with the OVA control
+
+```{r q15, fig.height=3.7}
+igg |>
+  filter(antigen %in% c("FIM2/3", "OVA")) |>
+  filter(visit %in% c(1:8)) |>
+  ggplot() +
+    aes(x=MFI_normalised, 
+        y=antigen,
+        col=infancy_vac) +
+  geom_boxplot(show.legend = FALSE) +
+  facet_wrap(vars(visit), nrow=2) +
+  theme_bw()
+```
+
+In the plot, aP is red and wP is teal.
+
+### Q16. Compare time courses and explain similar antigen responses
+
+In the worksheet's reference figure, FIM2/3 rises above OVA, peaks around visit 5, and then falls. The available API data contain few FIM2/3 and OVA measurements per visit, and the reproduced plot does not show a clear visit-5 FIM2/3 peak. PT and FHA show a clearer mid-series rise in Q14, consistent with an antigen-specific response to the booster.
+
+### Q17. Compare aP and wP responses
+
+The available FIM2/3 and OVA plot provides little evidence of a consistent separation between the two priming groups. The worksheet's example also describes broadly similar time courses. The antibody response used here contains no 2021 cohort rows, so the instructor's 2021 PT commands execute but the plot has only the reference lines. The [worksheet's 2021 PT figure](https://bioboot.github.io/cmi-pb_teaching/introduction/intro_to_cmi-pb.html#examine-igg-ab-titer-levels) shows an apparent peak around day 14.
+
+```{r q17, fig.height=2.7}
+abdata |> 
+  filter(dataset == "2021_dataset") |> 
+  filter(isotype == "IgG") |>
+  filter(antigen == "PT") |>
+  ggplot() +
+    aes(x=planned_day_relative_to_boost,
+        y=MFI_normalised,
+        col=infancy_vac,
+        group=subject_id) +
+    geom_point() +
+    geom_line() +
+    geom_vline(xintercept=0, linetype="dashed") +
+    geom_vline(xintercept=14, linetype="dashed") +
+  labs(title="2021 dataset IgG PT",
+       subtitle = "Dashed lines indicate day 0 (pre-boost) and 14 (apparent peak levels)")
+```
+
+## 5. Obtaining CMI-PB RNASeq data
+
+```{r rnaseq, message=FALSE}
+url <- "https://www.cmi-pb.org/api/v2/rnaseq?versioned_ensembl_gene_id=eq.ENSG00000211896.7"
+
+rna <- read_json(url, simplifyVector = TRUE)
+
+#meta <- inner_join(specimen, subject)
+ssrna <- inner_join(rna, meta)
+```
+
+### Q18. Plot IGHG1 expression by visit
+
+```{r q18, fig.height=3.1}
+ggplot(ssrna) +
+  aes(visit, tpm, group=subject_id) +
+  geom_point() +
+  geom_line(alpha=0.2)
+```
+
+### Q19. Plot IGHG1 expression by planned day before day 100
+
+```{r q19, fig.height=3.1}
+ssrna |>
+  filter(planned_day_relative_to_boost < 100) |>
+  ggplot() +
+  aes(planned_day_relative_to_boost, tpm, group=subject_id) +
+  geom_point() +
+  geom_line(alpha=0.2)
+```
+
+The typical response peaks around day 7, which has the highest median expression (about 334 TPM). The highest individual point occurs at day 28 (about 6,546 TPM).
+
+### Q20. Compare when gene expression and antibodies peak
+
+The group-level IGHG1 expression peak around day 7 precedes the apparent day-14 PT IgG peak in the worksheet's reference figure. Antibody-producing cells can increase transcription before secreted antibody accumulates, and circulating antibodies can persist as transcription falls. IGHG1 measures a component of IgG1 broadly, while the PT assay measures an antigen-specific antibody response.

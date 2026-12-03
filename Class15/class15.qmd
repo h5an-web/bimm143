@@ -1,0 +1,152 @@
+---
+title: "Class 15: Using AWS Instances (Part 2)"
+author: "Hyuntae An"
+format: html
+---
+
+## Overview
+
+I launched an AWS EC2 instance (Ubuntu 26.04, `m5.2xlarge`, 8 vCPU / 32 GB) and connected over SSH. On the instance I installed NCBI BLAST+, downloaded mouse and zebrafish RefSeq proteins, and searched mouse proteins against a zebrafish BLAST database. I then copied the tabular results back to my laptop with `scp` for analysis in R.
+
+Key commands run on AWS:
+
+```bash
+sudo apt-get update && sudo apt-get -y install ncbi-blast+
+mkdir work && cd work
+curl -O https://ftp.ncbi.nlm.nih.gov/refseq/M_musculus/mRNA_Prot/mouse.1.protein.faa.gz
+curl -O https://ftp.ncbi.nlm.nih.gov/refseq/M_musculus/mRNA_Prot/mouse.2.protein.faa.gz
+curl -O https://ftp.ncbi.nlm.nih.gov/refseq/D_rerio/mRNA_Prot/zebrafish.1.protein.faa.gz
+gunzip *.faa.gz
+head -11 mouse.1.protein.faa > mm-first.fa
+makeblastdb -in zebrafish.1.protein.faa -dbtype prot
+blastp -query mm-first.fa -db zebrafish.1.protein.faa -out mm-first.x.zebrafish.txt
+head -497 mouse.1.protein.faa > mm-second.fa
+time blastp -query mm-second.fa -db zebrafish.1.protein.faa \
+  -out mm-second.x.zebrafish.txt -num_threads 8
+blastp -query mm-second.fa -db zebrafish.1.protein.faa \
+  -out mm-second.x.zebrafish.tsv -outfmt 6 -num_threads 8
+```
+
+And on my laptop:
+
+```bash
+scp -i $KEY $SERVER:~/work/mm-second.x.zebrafish.tsv .
+```
+
+**Timing:** with `-num_threads 8` the `mm-second.fa` search took **28.8 s** wall-clock time (`real`), using 2 min 55 s of total CPU time (`user`). A single-threaded run was still going after 1 min 24 s when I interrupted it. The total CPU time suggests a full single-thread run would take about 3 minutes, so using all 8 cores gave roughly a 6x speed-up.
+
+## Command-line questions
+
+**Q1.** What does the `*` do in `gunzip *.faa.gz`?
+
+The `*` is a shell wildcard (glob) that matches any characters. `*.faa.gz` expands to every file ending in `.faa.gz` in the current directory, so one command decompressed all three downloads (`mouse.1`, `mouse.2` and `zebrafish.1`).
+
+**Q2.** How many sequences are in `mouse.1.protein.faa`?
+
+Every FASTA record starts with `>`, so `grep -c ">" mouse.1.protein.faa` counts them: **57,055** sequences.
+
+**Q3.** What happens if you run `head` without `> mm-first.fa`?
+
+The first 11 lines are printed to the screen (standard output) and no file is created. The `>` redirects that output into a file instead.
+
+**Q4.** What happens if you use `>>` instead of `>`?
+
+`>>` appends to the end of the file instead of overwriting it. Running `head -11 mouse.1.protein.faa >> mm-first.fa` twice would give a file with the same two sequences repeated (4 records), whereas `>` replaces the file each time.
+
+**Q5.** How would you count the sequences in `mm-second.fa`?
+
+`grep -c ">" mm-second.fa`, which gives **95** sequences.
+
+## Analysis of BLAST results in R
+
+```{r}
+library(ggplot2)
+
+res <- read.delim("mm-second.x.zebrafish.tsv", header=FALSE)
+
+# Set the colnames
+colnames(res) <- c("qseqid", "sseqid", "pident",
+                   "length", "mismatch", "gapopen",
+                   "qstart", "qend", "sstart",
+                   "send", "evalue", "bitscore")
+head(res)
+```
+
+**Q6.** How many alignments were generated in total? What happens to the first alignment if you omit `header=FALSE`?
+
+```{r}
+nrow(res)
+length(unique(res$qseqid))
+```
+
+There are **52,447** alignments (rows) in total, from 87 of the 95 query proteins. The other 8 queries had no hits.
+
+```{r}
+bad <- read.delim("mm-second.x.zebrafish.tsv")
+nrow(bad)
+colnames(bad)[1:3]
+```
+
+Without `header=FALSE`, R treats the first alignment as column names. That alignment disappears from the data (only 52,446 rows remain), and its values turn into odd names such as `NP_034603.2` and `X44.444`.
+
+**Q7.** Histogram of `bitscore`, and its summary statistics.
+
+```{r}
+ggplot(res, aes(bitscore)) +
+  geom_histogram(bins=30) +
+  labs(title="Distribution of BLAST bitscores")
+
+summary(res$bitscore)
+```
+
+| Min | 1st Qu. | Median | Mean | 3rd Qu. | Max |
+|-----|---------|--------|------|---------|-----|
+| 26.2 | 184.0 | 225.0 | 223.3 | 266.0 | 897.0 |
+
+Most alignments fall in a single peak around 200–260 bits. A low "shoulder" of weak hits sits below about 150 bits, and a long right tail stretches out to ~900 bits. A small number of very strong alignments (likely true orthologs) are rare compared with the bulk of moderate-scoring hits.
+
+**Q8.** Plot `pident` vs `bitscore`. Is the relationship straightforward?
+
+```{r}
+ggplot(res, aes(pident, bitscore)) +
+  geom_point(alpha=0.1)
+
+cor(res$pident, res$bitscore)
+```
+
+No. There is a loose positive trend (r ≈ 0.46), but it is a broad cloud. Alignments with the same percent identity can have very different bitscores. Some of the highest-identity hits (~90–97%) have modest bitscores, because percent identity ignores alignment length. A short alignment can be highly identical yet carry little total evidence.
+
+**Q9.** Plot `bitscore` against `pident * length` with a linear trend line.
+
+```{r}
+ggplot(res, aes(pident * length, bitscore)) +
+  geom_point(alpha=0.1) +
+  geom_smooth(method="lm")
+
+cor(res$pident * res$length, res$bitscore)
+```
+
+Multiplying identity by length gives an almost linear relationship (r ≈ 0.91). That's because the bitscore is built up position by position across the whole alignment, so it reflects both how similar the sequences are and how long the match is.
+
+Why do `length` and `qend - qstart` differ? `length` is the alignment length, which includes gap columns from insertions or deletions in either sequence. `qend - qstart` only measures the span covered on the query (and is also off by one, since both ends are inclusive). In this dataset they disagree for about 36% of alignments, mostly ones with gaps.
+
+```{r}
+mean(res$length != (res$qend - res$qstart + 1))
+```
+
+**Q10.** Plot using `-log(evalue)` on the y-axis. Why use -log values?
+
+```{r}
+ggplot(res, aes(pident * length, -log(evalue))) +
+  geom_point(alpha=0.1)
+
+sum(res$evalue == 0)
+```
+
+E-values span many orders of magnitude (from about 10 down to values below 1e-200), and the best hits are squeezed against zero on a linear scale. Taking `-log()` spreads these values out and flips the scale so that **bigger numbers mean more significant hits**. The plot is then readable and tracks the bitscore trend.
+
+The 284 alignments with an E-value of exactly 0 give `-log(0) = Inf`, so ggplot drops them with a warning.
+
+## Notes
+
+- I stopped the instance in the AWS console when finished, to avoid charges.

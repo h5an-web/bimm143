@@ -221,12 +221,16 @@ write.table(sig_genes, file="significant_genes.txt", row.names=FALSE, col.names=
 
 ```
 
+
+![Cell cycle pathway (hsa04110) from KEGG](hsa04110.pathview.png)  
+
+
 > Q: What pathway has the most significant “Entities p-value”? Do the most significant pathways listed match your previous KEGG results? What factors could cause differences between the two methods?
 
 The pathway with the most significant Entities p-value is “Cell Cycle, Mitotic” (p = 1.48E-5, FDR = 2.36E-2), with 407 of its 588 entities found in our significant gene list. The next most significant pathways are also all cell-cycle related: Cell Cycle (p = 1.7E-5), Cell Cycle Checkpoints (p = 4.05E-4), Mitotic Prometaphase (p = 5.81E-4), and Mitotic Spindle Checkpoint (p = 7.8E-4).
 
 Yes, this matches our KEGG results, where the top down-regulated pathway was also Cell cycle.
 
-Differences between the two methods can come from: \
-1. Different databases: KEGG and Reactome define pathways differently. 2. Different input: Reactome only used a list of significant genes, while KEGG/gage used the fold changes of all genes. \
+Differences between the two methods can come from:\
+1. Different databases: KEGG and Reactome define pathways differently. 2. Different input: Reactome only used a list of significant genes, while KEGG/gage used the fold changes of all genes.\
 3. Different statistical tests and gene ID mapping (some genes weren’t recognized).
